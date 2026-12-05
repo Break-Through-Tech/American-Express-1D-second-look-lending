@@ -40,7 +40,7 @@ STRUCTURAL_COUNT_PREFIXES = [
 
 def _check_data_files_exist(input_dir: str, raw_dir: str, output_dir: str) -> None:
     """Verify the aggregated files and the raw applprev tables exist. Creates output_dir if needed."""
-    required = []g
+    required = []
     for prefix in ("train", "test"):
         required.append(f"{input_dir}/{prefix}_aggregated.csv")
         required.append(f"{raw_dir}/{prefix}/{prefix}_applprev_1.csv")

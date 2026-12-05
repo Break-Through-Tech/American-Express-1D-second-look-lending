@@ -11,8 +11,12 @@ import pandas as pd
 import lightgbm as lgb
 from sklearn.metrics import roc_auc_score, average_precision_score, log_loss
 import os
+import sys
+from pathlib import Path
 import joblib
 
+# lets `python notebooks/train_lightgbm.py` find the models package in the repo root
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from models.splits import make_splits, get_features_target_segment
 
 TRAIN_PATH = "data/features/train_features.csv"
