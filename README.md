@@ -42,11 +42,30 @@ pip install -r requirements.txt
 3. Download zip file and unzip it
 4. Move files into project directory, making sure to only have folders "test" and "train" inside the data folder
 
-**How to run the notebook or scripts:**
+**Quick start: run the app (no data download needed)**
 
-Run python run_pipeline.py to preprocess the data...
+The app reads only `app_data/` and the model files in `models/artifacts/`, both committed, so after installing the dependencies:
 
-Note: Update with further instructions when full project is completed
+```
+streamlit run app.py
+```
+
+**Rebuild everything from the raw data**
+
+Only needed to retrain the models or change what the app shows. With the data in `data/train` and `data/test` (see above), run from the repository root:
+
+1. `python run_pipeline.py`: clean the data and build the features (`data/features/`)
+2. `python models/logistic_baseline.py`: the baseline (stage 1) model and its holdout predictions
+3. `python models/train_second_look_random_forest.py`: the random forest second look
+4. `python models/compare_all_applicant_models.py`: LightGBM and random forest trained on all applicants
+5. `python models/build_app_data.py`: package the results into `app_data/` for the app
+
+Then commit `app_data/` and the changed files in `models/artifacts/` so everyone sees the new results.
+
+Notes:
+
+- `python models/evaluate_test.py` scores the test file once and needs `solution.csv`, which is not in the repo.
+- `models/train_second_look_lightgbm.py` reads `data/predictions/logistic_labeled_predictions.csv`, which no script writes yet. Until it does, the app shows the LightGBM second look only if its scores are already in `app_data/`.
 
 ---
 

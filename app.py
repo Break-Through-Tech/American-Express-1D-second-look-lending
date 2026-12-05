@@ -18,11 +18,16 @@ Business impact shows profit and fairness for each policy. The applicant page sc
 live with the packaged models when they load and otherwise falls back to the saved
 holdout prediction. Model performance compares the models on all applicants or on
 one segment.
+
+Reads only app_data/ (holdout scores, sample applicants, the consumer template and
+cutoffs, built by models/build_app_data.py) and the model files in models/artifacts,
+so it runs right after cloning.
 """
 
+import json
 import sys
-from typing import Any
 from pathlib import Path
+from typing import Any
 
 import joblib
 import matplotlib.pyplot as plt
@@ -33,9 +38,14 @@ from sklearn.calibration import calibration_curve
 from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score, roc_curve
 
 ROOT_DIR = Path(__file__).resolve().parent
-PREDICTIONS_DIR = ROOT_DIR / "data" / "predictions"
 ARTIFACTS_DIRS = [ROOT_DIR / "artifacts", ROOT_DIR / "models" / "artifacts"]
-FEATURES_PATH = ROOT_DIR / "data" / "features" / "train_features.csv"
+# everything the app reads besides the model files; built by models/build_app_data.py
+APP_DATA_DIR = ROOT_DIR / "app_data"
+HOLDOUT_SCORES = APP_DATA_DIR / "holdout_scores.parquet"
+SAMPLE_APPLICANTS = APP_DATA_DIR / "sample_applicants.parquet"
+CONSUMER_TEMPLATE = APP_DATA_DIR / "consumer_template.joblib"
+MANIFEST = APP_DATA_DIR / "manifest.json"
+BUILD_COMMAND = "python models/build_app_data.py"
 
 sys.path.insert(0, str(ROOT_DIR))
 # the training scripts import their siblings (splits, drift, ...) by bare name
@@ -48,20 +58,16 @@ from models.predict_logistic import score_dataframe
 from models.splits import get_features_target_segment
 
 BASELINE = "logistic_regression"
-STAGE1_PREDICTIONS = PREDICTIONS_DIR / "logistic_holdout_predictions.csv"
 DEFAULT_CUTOFF = 0.20
-TRAIN_COMMAND = "python models/compare_all_applicant_models.py"
 
 # the recommended policies: one model scores every applicant, approve below one cutoff
 MAIN_MODELS = {
     "all_applicant_lightgbm": {
         "short": "LightGBM",
-        "predictions": PREDICTIONS_DIR / "all_applicant_lightgbm_holdout.csv",
         "artifact": "all_applicant_lightgbm.joblib",
     },
     "all_applicant_random_forest": {
         "short": "Random forest",
-        "predictions": PREDICTIONS_DIR / "all_applicant_random_forest_holdout.csv",
         "artifact": "all_applicant_random_forest.joblib",
     },
 }
@@ -70,14 +76,10 @@ MAIN_MODELS = {
 SECOND_LOOK_MODELS = {
     "second_look_lightgbm": {
         "short": "LightGBM",
-        "predictions": PREDICTIONS_DIR / "second_look_lightgbm_holdout.csv",
-        "probability_column": "p_default",
         "artifact": "second_look_lightgbm.joblib",
     },
     "second_look_random_forest": {
         "short": "Random forest",
-        "predictions": PREDICTIONS_DIR / "two_stage_random_forest_holdout.csv",
-        "probability_column": "p_second_look",
         "artifact": "second_look_random_forest.joblib",
     },
 }
@@ -108,44 +110,39 @@ def find_artifact(filenames: tuple[str, ...]) -> Path | None:
 
 
 @st.cache_data
+def load_manifest() -> dict:
+    """Thresholds and cutoffs saved with the app data."""
+    return json.loads(MANIFEST.read_text()) if MANIFEST.is_file() else {}
+
+
+@st.cache_data
 def load_holdout() -> tuple[pd.DataFrame, list[str], list[str], dict[str, str]]:
     """One row per holdout applicant: target, segment, the baseline's probability and
-    decision, and p_<model> for every model that loaded.
+    decision, and p_<model> for every model in the app data.
 
     Returns the frame, the main models and second looks that loaded, and why the rest did not.
     """
-    frame = pd.read_csv(
-        STAGE1_PREDICTIONS,
-        usecols=["case_id", "target", "is_thin_file", "predicted_default_probability", "first_pass_approve"],
-    ).rename(columns={"predicted_default_probability": f"p_{BASELINE}"})
+    frame = pd.read_parquet(HOLDOUT_SCORES)
     frame["first_pass_approve"] = frame["first_pass_approve"].astype(bool)
     frame["referred"] = (frame["is_thin_file"] == 1) & ~frame["first_pass_approve"]
 
     main: list[str] = []
     second: list[str] = []
     problems: dict[str, str] = {}
-    for name, spec in MAIN_MODELS.items():
-        path = spec["predictions"]
-        if not path.is_file():
-            problems[name] = f"no `{path.name}` found. Run `{TRAIN_COMMAND}` first."
+    for name in MAIN_MODELS:
+        column = f"p_{name}"
+        if column not in frame or frame[column].isna().any():
+            problems[name] = f"its scores are missing from `app_data/`. Run `{BUILD_COMMAND}`."
+            frame = frame.drop(columns=column, errors="ignore")
             continue
-        scores = pd.read_csv(path, usecols=["case_id", "p_default"]).rename(columns={"p_default": f"p_{name}"})
-        merged = frame.merge(scores, on="case_id", how="left", validate="one_to_one")
-        if merged[f"p_{name}"].isna().any():
-            problems[name] = f"`{path.name}` does not cover every holdout applicant. Rerun `{TRAIN_COMMAND}`."
-            continue
-        frame = merged
         main.append(name)
-    for name, spec in SECOND_LOOK_MODELS.items():
-        path = spec["predictions"]
-        if not path.is_file():
-            continue  # optional comparison rows
-        scores = pd.read_csv(path, usecols=["case_id", spec["probability_column"]])
-        scores = scores.rename(columns={spec["probability_column"]: f"p_{name}"})
-        merged = frame.merge(scores, on="case_id", how="left", validate="one_to_one")
-        if not merged.loc[merged["referred"], f"p_{name}"].isna().any():
-            frame = merged
+    for name in SECOND_LOOK_MODELS:
+        column = f"p_{name}"
+        # optional comparison rows: must cover every referred applicant
+        if column in frame and not frame.loc[frame["referred"], column].isna().any():
             second.append(name)
+        else:
+            frame = frame.drop(columns=column, errors="ignore")
     return frame, main, second, problems
 
 
@@ -200,9 +197,9 @@ def load_models(model_names: tuple[str, ...]) -> tuple[dict[str, Any], dict[str,
 @st.cache_data
 def load_applicants(case_ids: tuple) -> pd.DataFrame:
     """Load the selected applicants' raw feature rows, indexed by case_id."""
-    if not FEATURES_PATH.is_file():
+    if not SAMPLE_APPLICANTS.is_file():
         return pd.DataFrame()
-    features = pd.read_csv(FEATURES_PATH, low_memory=False)
+    features = pd.read_parquet(SAMPLE_APPLICANTS)
     return features[features["case_id"].isin(case_ids)].set_index("case_id")
 
 
@@ -235,13 +232,10 @@ def score_second_look_forest(raw_row: pd.DataFrame, artifact: dict) -> float:
 SECOND_LOOK_SCORERS = {"second_look_random_forest": score_second_look_forest}
 
 
-@st.cache_data
-def consumer_template() -> tuple[pd.Series, list[str]]:
+@st.cache_resource
+def consumer_template() -> tuple[pd.Series, list[str]] | None:
     """A typical thin-file applicant and the features file's column order, for the consumer form."""
-    from models.consumer_profile import thin_file_template
-
-    features = pd.read_csv(FEATURES_PATH, low_memory=False)
-    return thin_file_template(features), list(features.columns)
+    return joblib.load(CONSUMER_TEMPLATE) if CONSUMER_TEMPLATE.is_file() else None
 
 
 def score_main_model(raw_row: pd.DataFrame, artifact: dict) -> float:
@@ -253,7 +247,10 @@ def score_main_model(raw_row: pd.DataFrame, artifact: dict) -> float:
 
 
 def recommended_cutoff(model: str) -> float:
-    """The cutoff the training script picked on weeks 73-75."""
+    """The cutoff the training script picked on weeks 73-75 (saved in the app data's manifest)."""
+    saved = load_manifest().get("cutoffs", {}).get(model)
+    if saved is not None:
+        return float(saved)
     loaded, _ = load_models((model,))
     artifact = loaded.get(model) or {}
     cutoff = artifact.get("cutoff", artifact.get("second_look_cutoff"))
@@ -266,7 +263,10 @@ def current_cutoff(model: str) -> float:
 
 
 def stage1_threshold() -> float | None:
-    """The baseline's approval threshold, from its artifact."""
+    """The baseline's approval threshold, from the manifest or its artifact."""
+    saved = load_manifest().get("stage1_threshold")
+    if saved is not None:
+        return float(saved)
     loaded, _ = load_models((BASELINE,))
     logistic = loaded.get(BASELINE)
     if not isinstance(logistic, dict) or "stage1_threshold" not in logistic:
@@ -356,16 +356,13 @@ def tone(good: bool) -> str:
 st.set_page_config(page_title="Second-Look Lending", layout="wide")
 st.title("Second-Look Lending")
 
-if not STAGE1_PREDICTIONS.is_file():
-    st.warning(
-        f"No baseline holdout predictions were found in `{PREDICTIONS_DIR}`. "
-        "Run `python models/logistic_baseline.py` first."
-    )
+if not HOLDOUT_SCORES.is_file():
+    st.warning(f"No app data was found in `app_data/`. Run `{BUILD_COMMAND}` after training the models.")
     st.stop()
 try:
     preds, main_models, second_looks, model_problems = load_holdout()
-except (OSError, ValueError, pd.errors.ParserError) as error:
-    st.error(f"Prediction files could not be loaded: {error}")
+except (OSError, ValueError) as error:
+    st.error(f"App data could not be loaded: {error}")
     st.stop()
 if not main_models:
     for message in model_problems.values():
@@ -419,7 +416,8 @@ if page == CONSUMER_PAGE:
     # the decision: the baseline first, then the best second look that can score live
     loaded, _ = load_models((BASELINE, *SECOND_LOOK_SCORERS))
     scorable = [name for name in second_looks if name in SECOND_LOOK_SCORERS and name in loaded]
-    if BASELINE not in loaded or not scorable or not FEATURES_PATH.is_file():
+    bundled_template = consumer_template()
+    if BASELINE not in loaded or not scorable or bundled_template is None:
         st.warning("The eligibility check is unavailable right now: a model or the applicant data could not be loaded.")
         st.stop()
     second_look = max(
@@ -428,7 +426,7 @@ if page == CONSUMER_PAGE:
             "Inclusive Profit Score"
         ],
     )
-    template, feature_columns = consumer_template()
+    template, feature_columns = bundled_template
 
     def amount_input(label_text: str, value: float, key: str, help_text: str | None = None) -> float:
         return float(st.number_input(label_text, min_value=0, max_value=1_000_000, value=int(value),
@@ -738,7 +736,7 @@ elif page == "Score an applicant":
     for model_name, message in model_load_errors.items():
         st.info(f"{label(model_name)} live scoring is unavailable ({message}) Using its saved holdout probability.")
     if feature_rows.empty:
-        st.info(f"`{FEATURES_PATH}` is unavailable, so saved holdout probabilities are being used.")
+        st.info(f"`{SAMPLE_APPLICANTS.name}` is unavailable, so saved holdout probabilities are being used.")
 
     applicant_type = st.radio("Applicant type", ["Thin-file", "Established"], horizontal=True)
     pool = candidates[candidates["is_thin_file"] == int(applicant_type == "Thin-file")]
