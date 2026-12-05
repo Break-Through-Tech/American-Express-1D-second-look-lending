@@ -38,6 +38,8 @@ ARTIFACTS_DIRS = [ROOT_DIR / "artifacts", ROOT_DIR / "models" / "artifacts"]
 FEATURES_PATH = ROOT_DIR / "data" / "features" / "train_features.csv"
 
 sys.path.insert(0, str(ROOT_DIR))
+# the training scripts import their siblings (splits, drift, ...) by bare name
+sys.path.insert(0, str(ROOT_DIR / "models"))
 from models.policy import (
     DEFAULT_COST, INCLUSION_PENALTY_PER_POINT, MAX_APPROVED_DEFAULT_RATE, REPAID_VALUE,
     SELECTION_DEFAULT_RATE, inclusive_profit_score,
@@ -212,6 +214,36 @@ def score_baseline(raw_row: pd.DataFrame, artifact: Any) -> float:
     return float(artifact.predict_proba(features)[0, 1])
 
 
+def score_second_look_forest(raw_row: pd.DataFrame, artifact: dict) -> float:
+    """The random forest second look's chance of default, from its artifact alone:
+    the training script's prep, its calibrator and (if stored) the thin-file drift."""
+    # imported here so a missing training dependency only turns off this scorer
+    from models.drift import drift_adjust
+    from models.logistic_baseline import apply_calibrator
+    from models.train_second_look_random_forest import prep
+
+    features, _, _ = get_features_target_segment(raw_row)
+    prepared = prep(features.copy(), artifact["encoder"], artifact["dropped_columns"], artifact["edu_map"])
+    raw = artifact["model"].predict_proba(prepared[artifact["feature_columns"]])[:, 1]
+    p = apply_calibrator(artifact["calibration_method"], artifact["calibrator"], raw)
+    if artifact.get("drift"):
+        p = drift_adjust(p, raw_row["WEEK_NUM"].to_numpy(), artifact["drift"])
+    return float(p[0])
+
+
+# second looks the consumer page can score live; the best of these makes the decision
+SECOND_LOOK_SCORERS = {"second_look_random_forest": score_second_look_forest}
+
+
+@st.cache_data
+def consumer_template() -> tuple[pd.Series, list[str]]:
+    """A typical thin-file applicant and the features file's column order, for the consumer form."""
+    from models.consumer_profile import thin_file_template
+
+    features = pd.read_csv(FEATURES_PATH, low_memory=False)
+    return thin_file_template(features), list(features.columns)
+
+
 def score_main_model(raw_row: pd.DataFrame, artifact: dict) -> float:
     """The training script's own scoring: prep, per-segment calibration, thin-file drift."""
     # imported here so a missing training dependency only turns off live scoring
@@ -346,9 +378,8 @@ def show_missing_models() -> None:
         st.caption(f"{label(name)} not shown: {message}")
 
 
-st.caption(f"Testing on {len(preds):,} held-out applicants (weeks 76-91)")
-
-PAGES = ["Business impact", "Score an applicant", "Model performance"]
+CONSUMER_PAGE = "Check my loan eligibility"
+PAGES = [CONSUMER_PAGE, "Business impact", "Score an applicant", "Model performance"]
 st.session_state.setdefault("page", PAGES[0])
 
 
@@ -366,6 +397,8 @@ for name in PAGES:
         type="primary" if st.session_state["page"] == name else "secondary",
     )
 page = st.session_state["page"]
+if page != CONSUMER_PAGE:
+    st.caption(f"Testing on {len(preds):,} held-out applicants (weeks 76-91)")
 
 baseline = policy_summary(preds, preds["first_pass_approve"])
 summaries = {
@@ -374,7 +407,133 @@ summaries = {
 best_model = max(summaries, key=lambda name: summaries[name]["Inclusive Profit Score"])
 
 
-if page == "Business impact":
+if page == CONSUMER_PAGE:
+    from models.consumer_profile import EDUCATION, FormAnswers, build_row, education_options
+
+    st.subheader("Check my loan eligibility")
+    st.markdown(
+        "Answer a few questions to see whether you'd likely be approved. "
+        "No credit history needed: we look at your income, the loan you want, and your history with us."
+    )
+
+    # the decision: the baseline first, then the best second look that can score live
+    loaded, _ = load_models((BASELINE, *SECOND_LOOK_SCORERS))
+    scorable = [name for name in second_looks if name in SECOND_LOOK_SCORERS and name in loaded]
+    if BASELINE not in loaded or not scorable or not FEATURES_PATH.is_file():
+        st.warning("The eligibility check is unavailable right now: a model or the applicant data could not be loaded.")
+        st.stop()
+    second_look = max(
+        scorable,
+        key=lambda name: policy_summary(preds, pipeline_approved(preds, name, recommended_cutoff(name)))[
+            "Inclusive Profit Score"
+        ],
+    )
+    template, feature_columns = consumer_template()
+
+    def amount_input(label_text: str, value: float, key: str, help_text: str | None = None) -> float:
+        return float(st.number_input(label_text, min_value=0, max_value=1_000_000, value=int(value),
+                                     step=500, key=key, help=help_text))
+
+    # each question group in its own bordered box
+    about, loan, history = (column.container(border=True) for column in st.columns(3))
+    with about:
+        st.markdown("**About you**")
+        age = st.number_input("How old are you?", min_value=18, max_value=80, value=40, key="consumer_age")
+        education_choices = education_options(template)
+        most_common = template[EDUCATION]
+        education_label = st.selectbox(
+            "What's your highest level of education?", list(education_choices),
+            index=list(education_choices.values()).index(most_common) if most_common in education_choices.values() else 0,
+            key="consumer_education",
+        )
+        income = amount_input("What is your monthly income?", 22_000, "consumer_income",
+                              "Before tax, from your main job.")
+        years_at_job = st.number_input("How many years have you worked at your current job?",
+                                       min_value=0.0, max_value=50.0, value=4.0, step=0.5, key="consumer_years")
+        co_applicant = st.radio("Are you applying with someone else?", ["No", "Yes"], horizontal=True,
+                                key="consumer_co") == "Yes"
+        co_income = amount_input("Their monthly income", 22_000, "consumer_co_income") if co_applicant else 0.0
+    with loan:
+        st.markdown("**The loan you want**")
+        loan_amount = amount_input("How much do you want to borrow?", 15_000, "consumer_amount")
+        months = st.slider("Over how many months do you want to repay?", 6, 60, 12, key="consumer_months")
+        st.markdown(f"That's about **{loan_amount / months:,.0f} per month**.")
+    with history:
+        st.markdown("**Your history with us**")
+        prior = st.number_input("How many times have you applied for a loan with us before?",
+                                min_value=0, max_value=4, value=0, key="consumer_prior")
+        prior_amount, months_since = 0.0, None
+        if prior > 0:
+            prior_amount = amount_input("About how much did you ask for last time?", 9_000, "consumer_prior_amount")
+            if st.checkbox("We approved one of those loans", value=True, key="consumer_prior_approved"):
+                months_since = float(st.number_input("How many months ago was that approval?",
+                                                     min_value=0, max_value=240, value=30, key="consumer_months_since"))
+        tax = st.radio("Is your income on record with the tax office?", ["Yes", "No"], horizontal=True,
+                       key="consumer_tax") == "Yes"
+        tax_income = (amount_input("Monthly income on those records", income, "consumer_tax_income")
+                      if tax else 0.0)
+
+    if st.button("Check my eligibility", type="primary"):
+        answers = FormAnswers(
+            age=float(age), monthly_income=income, years_at_job=float(years_at_job),
+            has_co_applicant=co_applicant, co_applicant_income=co_income, loan_amount=loan_amount,
+            repayment_months=int(months), prior_applications=int(prior), prior_amount=prior_amount,
+            months_since_last_approval=months_since, has_tax_record=tax, tax_record_income=tax_income,
+            education_code=education_choices[education_label],
+        )
+        if loan_amount <= 0 or income <= 0:
+            st.info("Please enter your monthly income and the amount you want to borrow.")
+            st.stop()
+        row = build_row(answers, template, feature_columns)
+        stage1 = score_dataframe(row, loaded[BASELINE]).iloc[0]
+        p_baseline = float(stage1["predicted_default_probability"])
+        p_second, second_cutoff = None, recommended_cutoff(second_look)
+        if bool(stage1["first_pass_approve"]):
+            approved, title = True, "You're pre-approved"
+            message = "Based on what you told us, you'd likely be approved for this loan."
+        else:
+            p_second = SECOND_LOOK_SCORERS[second_look](row, loaded[second_look])
+            approved = p_second < second_cutoff
+            if approved:
+                title = "You're pre-approved after a second look"
+                message = ("Our standard check couldn't approve this loan, but a second review that looks "
+                           "beyond credit history did.")
+            else:
+                title = "We can't approve this loan right now"
+                message = ("Based on what you told us, neither our standard check nor a second review "
+                           "could approve this loan.")
+        rgb = TONES["good" if approved else "bad"]
+        st.markdown(
+            f'<div style="background:rgba({rgb},0.10);border:1px solid rgba({rgb},0.45);border-radius:8px;'
+            f'padding:16px 20px;margin:12px 0;"><div style="font-size:1.6rem;font-weight:700;">{title}</div>'
+            f'<div style="margin-top:4px;">{message}</div></div>',
+            unsafe_allow_html=True,
+        )
+        with st.expander("For the team: how this was decided"):
+            threshold = stage1_threshold()
+            steps = [
+                f"**Standard check** (logistic regression): {p_baseline:.1%} chance of default, approves below "
+                f"{percent(threshold) if threshold else 'its threshold'} → "
+                f"{'approved' if bool(stage1['first_pass_approve']) else 'sent to a second look'}.",
+            ]
+            if p_second is not None:
+                steps.append(
+                    f"**Second look** ({SECOND_LOOK_MODELS[second_look]['short']}, the second look with the highest "
+                    f"Inclusive Profit Score): {p_second:.1%} chance of default, approves below "
+                    f"{percent(second_cutoff)} → {'approved' if approved else 'declined'}."
+                )
+            notes(
+                *steps,
+                "Treated as thin-file: no credit-bureau history.",
+                "Education levels are an assumption: the data only has 5 unlabelled codes, matched to "
+                "levels by their default rate (lowest rate = highest level).",
+            )
+    notes(
+        "This is a demo built on synthetic data. It is not a credit decision or an offer.",
+        "Details we can't ask about here, such as housing or marital status, are set to typical values.",
+    )
+
+elif page == "Business impact":
     st.subheader("Profit and fairness: baseline vs. one model for every applicant")
     best = summaries[best_model]
     st.markdown(
