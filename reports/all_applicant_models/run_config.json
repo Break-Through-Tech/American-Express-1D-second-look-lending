@@ -1,0 +1,63 @@
+{
+  "weeks": {
+    "fit": "0-63",
+    "settings": "64-69",
+    "calibration": "70-72",
+    "cutoffs": "73-75",
+    "holdout": "76-91"
+  },
+  "forest_settings": {
+    "n_estimators": 300,
+    "max_depth": 10,
+    "min_samples_leaf": 314,
+    "max_features": 0.38
+  },
+  "lightgbm_candidates": [
+    {
+      "num_leaves": 15,
+      "min_child_samples": 300
+    },
+    {
+      "num_leaves": 31,
+      "min_child_samples": 300
+    },
+    {
+      "num_leaves": 63,
+      "min_child_samples": 500,
+      "lambda_l2": 5.0
+    }
+  ],
+  "thin_file_drift_per_week": -0.008592549106486902,
+  "chosen_cutoffs": [
+    {
+      "policy": "Logistic score, one cutoff",
+      "established_cutoff": 0.22,
+      "thin_file_cutoff": 0.22
+    },
+    {
+      "policy": "Logistic score, separate thin-file cutoff",
+      "established_cutoff": 0.15,
+      "thin_file_cutoff": 0.295
+    },
+    {
+      "policy": "All-applicant LightGBM, one cutoff",
+      "established_cutoff": 0.2,
+      "thin_file_cutoff": 0.2
+    },
+    {
+      "policy": "All-applicant LightGBM, separate thin-file cutoff",
+      "established_cutoff": 0.195,
+      "thin_file_cutoff": 0.24
+    },
+    {
+      "policy": "All-applicant Random forest, one cutoff",
+      "established_cutoff": 0.205,
+      "thin_file_cutoff": 0.205
+    },
+    {
+      "policy": "All-applicant Random forest, separate thin-file cutoff",
+      "established_cutoff": 0.18,
+      "thin_file_cutoff": 0.275
+    }
+  ]
+}
