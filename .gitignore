@@ -6,6 +6,7 @@ data/test/*
 data/aggregated/**.csv
 data/cleaned/*.csv
 data/preprocessed/*.csv
+data/lgbm/
 
 .DS_Store
 data/features/*.csv
