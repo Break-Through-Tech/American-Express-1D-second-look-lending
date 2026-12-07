@@ -1,0 +1,18 @@
+{
+  "built": "2026-12-05",
+  "stage1_threshold": 0.21402090787887576,
+  "cutoffs": {
+    "all_applicant_lightgbm": 0.2,
+    "all_applicant_random_forest": 0.205,
+    "second_look_lightgbm": 0.225,
+    "second_look_random_forest": 0.205
+  },
+  "models": [
+    "all_applicant_lightgbm",
+    "all_applicant_random_forest"
+  ],
+  "second_looks": [
+    "second_look_lightgbm",
+    "second_look_random_forest"
+  ]
+}

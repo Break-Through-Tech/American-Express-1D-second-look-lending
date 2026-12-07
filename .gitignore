@@ -6,6 +6,7 @@ data/test/*
 data/aggregated/**.csv
 data/cleaned/*.csv
 data/preprocessed/*.csv
+data/lgbm/
 
 .DS_Store
 data/features/*.csv
@@ -17,6 +18,6 @@ reports/models/logistic_*_predictions.csv
 reports/models/logistic_baseline_score.csv
 data/predictions/*.csv
 
-# Random forest models (too big for git)
+# Random forest models (too big for git). The app's two random forests are committed
+# compressed (models/build_app_data.py re-saves them), so they are not listed here.
 models/artifacts/random_forest.joblib
-models/artifacts/second_look_random_forest.joblib
