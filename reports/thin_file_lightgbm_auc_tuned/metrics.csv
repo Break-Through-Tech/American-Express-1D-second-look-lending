@@ -1,0 +1,3 @@
+population,version,rows,roc_auc
+all_thin_file_holdout,raw,52123,0.7085496977088148
+all_thin_file_holdout,calibrated,52123,0.7075567973588546

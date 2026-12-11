@@ -1,0 +1,14 @@
+candidate,params,best_iteration,selection_roc_auc,selected
+0,{},14,0.6398984337021036,False
+1,"{'num_leaves': 7, 'min_child_samples': 50}",35,0.6421710308791277,True
+2,"{'num_leaves': 15, 'min_child_samples': 100}",76,0.6405161358671367,False
+3,"{'num_leaves': 31, 'min_child_samples': 100}",20,0.6418685874954184,False
+4,"{'num_leaves': 63, 'min_child_samples': 200}",27,0.6356591001711283,False
+5,"{'max_depth': 5, 'num_leaves': 15, 'min_child_samples': 100}",20,0.6407017455425911,False
+6,"{'max_depth': 7, 'num_leaves': 31, 'min_child_samples': 100}",38,0.6397796776842063,False
+7,"{'num_leaves': 15, 'min_child_samples': 100, 'feature_fraction': 0.7}",34,0.6395994077577583,False
+8,"{'num_leaves': 15, 'min_child_samples': 100, 'feature_fraction': 0.9}",76,0.6414392716753228,False
+9,"{'num_leaves': 15, 'min_child_samples': 100, 'lambda_l1': 0.5}",21,0.6410505379476739,False
+10,"{'num_leaves': 15, 'min_child_samples': 100, 'lambda_l2': 10.0}",48,0.6416532888154899,False
+11,"{'num_leaves': 15, 'min_child_samples': 100, 'min_split_gain': 0.05}",61,0.640870481611186,False
+12,"{'learning_rate': 0.03, 'num_leaves': 31, 'min_child_samples': 100}",57,0.6408971803562168,False
