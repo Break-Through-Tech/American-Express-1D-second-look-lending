@@ -820,10 +820,20 @@ elif page == "Score an applicant":
         st.info("No applicants match these filters. Try another combination.")
         st.stop()
     outcome_by_case = pool.set_index("case_id")["target"].map({0: "repaid", 1: "defaulted"})
+    # open on an applicant that shows what the chosen second look adds: turned down by the
+    # baseline, approved by the second look (saved holdout score), and repaid
+    rescued = pd.Series(False, index=pool.index)
+    if chosen is not None and f"p_{chosen}" in pool:
+        rescued = (pool["referred"] & (pool["target"] == 0)
+                   & (pool[f"p_{chosen}"] < current_cutoff(chosen))).fillna(False)
     case_id = st.selectbox(
         "Applicant (case_id)", pool["case_id"],
+        index=int(np.argmax(rescued.to_numpy())) if rescued.any() else 0,
         format_func=lambda case: f"{case}  ·  {outcome_by_case[case]}",
     )
+    if rescued[pool["case_id"] == case_id].any():
+        st.caption(f"Example: the baseline turned this applicant down, the {short(chosen)} second look "
+                   "approved them, and they repaid.")
     applicant = preds.loc[preds["case_id"] == case_id].iloc[0]
     defaulted = bool(applicant["target"])
     outcome_rgb = TONES["bad" if defaulted else "good"]
