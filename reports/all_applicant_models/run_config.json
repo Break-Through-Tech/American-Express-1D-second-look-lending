@@ -25,6 +25,75 @@
       "num_leaves": 63,
       "min_child_samples": 500,
       "lambda_l2": 5.0
+    },
+    {
+      "num_leaves": 15,
+      "min_child_samples": 500,
+      "feature_fraction": 0.8,
+      "bagging_fraction": 0.8,
+      "bagging_freq": 1
+    },
+    {
+      "num_leaves": 31,
+      "min_child_samples": 500,
+      "feature_fraction": 0.8,
+      "bagging_fraction": 0.8,
+      "bagging_freq": 1
+    },
+    {
+      "num_leaves": 31,
+      "min_child_samples": 1000,
+      "feature_fraction": 0.8,
+      "bagging_fraction": 0.8,
+      "bagging_freq": 1,
+      "lambda_l2": 10.0
+    },
+    {
+      "num_leaves": 63,
+      "min_child_samples": 1000,
+      "feature_fraction": 0.8,
+      "bagging_fraction": 0.8,
+      "bagging_freq": 1,
+      "lambda_l2": 10.0
+    },
+    {
+      "num_leaves": 31,
+      "min_child_samples": 500,
+      "feature_fraction": 0.6,
+      "bagging_fraction": 0.8,
+      "bagging_freq": 1
+    },
+    {
+      "num_leaves": 63,
+      "min_child_samples": 500,
+      "feature_fraction": 0.6,
+      "bagging_fraction": 0.8,
+      "bagging_freq": 1,
+      "lambda_l2": 10.0
+    },
+    {
+      "num_leaves": 127,
+      "min_child_samples": 1000,
+      "feature_fraction": 0.6,
+      "bagging_fraction": 0.8,
+      "bagging_freq": 1,
+      "lambda_l2": 10.0
+    },
+    {
+      "num_leaves": 31,
+      "min_child_samples": 300,
+      "max_depth": 8,
+      "feature_fraction": 0.8,
+      "bagging_fraction": 0.8,
+      "bagging_freq": 1
+    },
+    {
+      "num_leaves": 15,
+      "min_child_samples": 1000,
+      "feature_fraction": 0.8,
+      "bagging_fraction": 0.8,
+      "bagging_freq": 1,
+      "lambda_l2": 10.0
     }
   ],
   "thin_file_drift_per_week": -0.008592549106486902,
@@ -41,13 +110,13 @@
     },
     {
       "policy": "All-applicant LightGBM, one cutoff",
-      "established_cutoff": 0.2,
-      "thin_file_cutoff": 0.2
+      "established_cutoff": 0.215,
+      "thin_file_cutoff": 0.215
     },
     {
       "policy": "All-applicant LightGBM, separate thin-file cutoff",
-      "established_cutoff": 0.195,
-      "thin_file_cutoff": 0.24
+      "established_cutoff": 0.165,
+      "thin_file_cutoff": 0.28
     },
     {
       "policy": "All-applicant Random forest, one cutoff",

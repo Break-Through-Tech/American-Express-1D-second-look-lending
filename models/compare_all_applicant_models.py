@@ -62,11 +62,24 @@ CALIBRATION_END_WEEK = 72
 CALIBRATION = "sigmoid"
 CUTOFF_GRID = np.round(np.arange(0.10, 0.4001, 0.005), 3)
 
-LGBM_PARAMS = {**DEFAULT_PARAMS, "metric": "binary_logloss", "learning_rate": 0.05, "verbose": -1}
+LGBM_PARAMS = {**DEFAULT_PARAMS, "metric": "binary_logloss", "learning_rate": 0.02, "verbose": -1}
+LGBM_MAX_ROUNDS = 5_000
+LGBM_EARLY_STOPPING = 200
+# picked by weeks 64-69 LogLoss only; the holdout plays no part
+_SAMPLED = {"feature_fraction": 0.8, "bagging_fraction": 0.8, "bagging_freq": 1}
 LGBM_CANDIDATES = (
     {"num_leaves": 15, "min_child_samples": 300},
     {"num_leaves": 31, "min_child_samples": 300},
     {"num_leaves": 63, "min_child_samples": 500, "lambda_l2": 5.0},
+    {"num_leaves": 15, "min_child_samples": 500, **_SAMPLED},
+    {"num_leaves": 31, "min_child_samples": 500, **_SAMPLED},
+    {"num_leaves": 31, "min_child_samples": 1000, **_SAMPLED, "lambda_l2": 10.0},
+    {"num_leaves": 63, "min_child_samples": 1000, **_SAMPLED, "lambda_l2": 10.0},
+    {"num_leaves": 31, "min_child_samples": 500, **_SAMPLED, "feature_fraction": 0.6},
+    {"num_leaves": 63, "min_child_samples": 500, **_SAMPLED, "feature_fraction": 0.6, "lambda_l2": 10.0},
+    {"num_leaves": 127, "min_child_samples": 1000, **_SAMPLED, "feature_fraction": 0.6, "lambda_l2": 10.0},
+    {"num_leaves": 31, "min_child_samples": 300, "max_depth": 8, **_SAMPLED},
+    {"num_leaves": 15, "min_child_samples": 1000, **_SAMPLED, "lambda_l2": 10.0},
 )
 # tuned on all applicants by train_random_forest.py (reports/random_forest/run_config.json)
 FOREST_SETTINGS = {"n_estimators": 300, "max_depth": 10, "min_samples_leaf": 314, "max_features": 0.38}
@@ -81,9 +94,9 @@ def train_lightgbm(X: dict, y: dict):
         model = lgb.train(
             {**LGBM_PARAMS, **candidate},
             lgb.Dataset(data["train"], y["train"]),
-            num_boost_round=3_000,
+            num_boost_round=LGBM_MAX_ROUNDS,
             valid_sets=[lgb.Dataset(data["settings"], y["settings"])],
-            callbacks=[lgb.early_stopping(100, verbose=False)],
+            callbacks=[lgb.early_stopping(LGBM_EARLY_STOPPING, verbose=False)],
         )
         loss = log_loss(y["settings"], model.predict(data["settings"], num_iteration=model.best_iteration))
         print(f"  LightGBM {candidate}: {model.best_iteration} trees, weeks 64-69 LogLoss {loss:.4f}")
