@@ -21,8 +21,7 @@
 - Processed and analyzed over 1 million loan applications, incorporating feature engineering, hyperparameter optimization, and probability calibration to improve default-risk assessment.
 - Designed an interactive frontend to demonstrate the lending decision process, visualize predicted default probabilities, and communicate personalized lending outcomes.
 - Implemented risk-based decision policies and second-look evaluation strategies to balance financial risk, profitability, and equitable access to credit.
-
-  Note: Update with resulting key metrics when full project finished
+- Achieved overall ROC-AUC scores of 0.7594, 0.7710, and 0.7705 for Logistic Regression, Random Forest, and LightGBM, respectively, with thin-file ROC-AUC scores of 0.708 for Random Forest and 0.7705 for LightGBM on rejected thin-file applicants.
 ---
 
 ## 👩🏽‍💻 **Setup and Installation**
@@ -87,60 +86,39 @@ As part of the Break Through Tech AI Program, our team partnered with American E
 
 ## 🧠 **Model Development**
 
-**You might consider describing the following (as applicable):**
+- **Models Used:** Logistic Regression for initial risk assessment, followed by Random Forest or LightGBM for second-look evaluation.
 
-* Model(s) used (e.g., CNN with transfer learning, regression models)
-* Feature selection and Hyperparameter tuning strategies
-* Training setup (e.g., % of data for training/validation, evaluation metric, baseline performance)
+- **Feature Selection:** Engineered financial and credit-related features while excluding segment-identifying features from Logistic Regression.
 
-Note: Will fill in once full project finished
+- **Hyperparameter Tuning:** Optimized model configurations and evaluated probability calibration techniques.
+
+- **Training Setup:** Chronological split of 69.6% training, 13% calibration/validation, and 17.4% holdout testing to prevent data leakage.
+
+- **Evaluation Metrics:** ROC-AUC, PR-AUC, LogLoss, Brier Score, approval rates, default rates, profitability, and financial inclusion.
+
+- **Model Performance:** Initial Logistic Regression baseline ROC-AUC of 0.7594, with Random Forest and LightGBM achieving validation ROC-AUC scores of 0.7710 and 0.7705, respectively.
 
 ---
 
 ## 📈 **Results & Key Findings**
 
-**You might consider describing the following (as applicable):**
+- Logistic Regression achieved a baseline ROC-AUC of 0.7594.
 
-* Performance metrics (e.g., Accuracy, F1 score, RMSE)
-* How your model performed
-* Insights from evaluating model fairness
+- Random Forest and LightGBM achieved overall validation ROC-AUC scores of 0.7710 and 0.7705, respectively.
 
-**Potential visualizations to include:**
+- Random Forest achieved a thin-file ROC-AUC of 0.708, while LightGBM achieved 0.7705 on rejected thin-file applicants.
 
-* Confusion matrix, precision-recall curve, feature importance plot, prediction distribution, outputs from fairness or explainability tools
-
-Note: Will fill in once full project finished
+- Second-look models demonstrate potential to recover creditworthy applicants while balancing financial inclusion, profitability, and lending risk.
 
 ---
 
 ## 🚀 **Next Steps**
 
-**You might consider addressing the following (as applicable):**
+- **Fairness Evaluation:** Investigate whether the models reduce disparities between thin-file and established-credit applicants without introducing new biases.
 
-* What are some of the limitations of your model?
-* What would you do differently with more time/resources?
-* What additional datasets or techniques would you explore?
+- **Generalizability Evaluation:** Test the models on larger, more diverse datasets to assess performance across different applicant populations and economic conditions.
 
-Note: Will fill in once full project finished
-
----
-
-## 📝 **License**
-
-Specify how your project can be used by others. Choose an appropriate license and link it here (e.g., MIT, Apache 2.0). Make sure your Challenge Advisor approves of the selected license type. 
-
-**Example:**
-This project is licensed under the MIT License.
-
-Note: Need to ask CA
-
----
-
-## 📄 **References** (Optional but encouraged)
-
-Cite relevant papers, articles, or resources that supported your project.
-
-Note: Will fill in once full project finished
+- **Model Explainability:** Utilize explainable AI techniques, such as SHAP, to identify which applicant characteristics most influence lending decisions.
 
 ---
 
