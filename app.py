@@ -8,11 +8,11 @@ Run from the repository root:
 Compares lending policies on the holdout applicants (weeks 76-91):
 
 - Baseline: logistic regression alone (models/logistic_baseline.py).
-- One model for every applicant: LightGBM or a random forest trained on all applicants,
-  with thin-file risk adjusted for its downward trend over time and one approval
-  cutoff (models/compare_all_applicant_models.py). These are the recommended policies.
-- Earlier approach, for comparison: the baseline plus a second-look model for thin-file
-  applicants it turns down (models/train_second_look_*.py).
+- The candidates: the baseline plus a second-look model (LightGBM or a random forest) that
+  re-scores the thin-file applicants it turns down (models/train_second_look_*.py). The
+  team's pick is saved in app_data/manifest.json (chosen_second_look).
+- For comparison only: LightGBM or a random forest trained on all applicants, scoring
+  everyone themselves (models/compare_all_applicant_models.py).
 
 Business impact shows profit and fairness for each policy. The applicant page scores
 live with the packaged models when they load and otherwise falls back to the saved
@@ -60,7 +60,7 @@ from models.splits import get_features_target_segment
 BASELINE = "logistic_regression"
 DEFAULT_CUTOFF = 0.20
 
-# the recommended policies: one model scores every applicant, approve below one cutoff
+# for comparison only: one model scores every applicant, approve below one cutoff
 MAIN_MODELS = {
     "all_applicant_lightgbm": {
         "short": "LightGBM",
@@ -71,7 +71,7 @@ MAIN_MODELS = {
         "artifact": "all_applicant_random_forest.joblib",
     },
 }
-# earlier approach, shown for comparison: each scores only thin-file applicants the
+# the candidates for "best model": each scores only thin-file applicants the
 # baseline did not approve, so their columns are NaN for everyone else
 SECOND_LOOK_MODELS = {
     "second_look_lightgbm": {
@@ -87,6 +87,8 @@ LABELS = {
     BASELINE: "Logistic regression (baseline)",
     "all_applicant_lightgbm": "LightGBM",
     "all_applicant_random_forest": "Random forest",
+    "second_look_lightgbm": "LightGBM second look",
+    "second_look_random_forest": "Random forest second look",
 }
 POLICY_BASELINE = "Baseline (logistic regression)"
 ARTIFACT_SPECS = {
@@ -110,9 +112,14 @@ def find_artifact(filenames: tuple[str, ...]) -> Path | None:
 
 
 @st.cache_data
+def read_manifest(modified: float) -> dict:
+    """The manifest as of `modified`: a rebuilt manifest gets a new cache entry."""
+    return json.loads(MANIFEST.read_text()) if MANIFEST.is_file() else {}
+
+
 def load_manifest() -> dict:
     """Thresholds and cutoffs saved with the app data."""
-    return json.loads(MANIFEST.read_text()) if MANIFEST.is_file() else {}
+    return read_manifest(MANIFEST.stat().st_mtime if MANIFEST.is_file() else 0.0)
 
 
 @st.cache_data
@@ -170,7 +177,7 @@ def model_approved(frame: pd.DataFrame, model: str, cutoff: float) -> pd.Series:
 
 
 def pipeline_approved(frame: pd.DataFrame, model: str, cutoff: float) -> pd.Series:
-    """Earlier approach: baseline approvals plus the referred thin-file applicants the second look approves."""
+    """Baseline approvals plus the referred thin-file applicants the second look approves."""
     return frame["first_pass_approve"] | (frame["referred"] & (frame[f"p_{model}"] < cutoff))
 
 
@@ -211,7 +218,7 @@ def score_baseline(raw_row: pd.DataFrame, artifact: Any) -> float:
     return float(artifact.predict_proba(features)[0, 1])
 
 
-def score_second_look_forest(raw_row: pd.DataFrame, artifact: dict) -> float:
+def score_second_look_forest(raw_row: pd.DataFrame, artifact: dict, p_stage1: float | None = None) -> float:
     """The random forest second look's chance of default, from its artifact alone:
     the training script's prep, its calibrator and (if stored) the thin-file drift."""
     # imported here so a missing training dependency only turns off this scorer
@@ -228,8 +235,39 @@ def score_second_look_forest(raw_row: pd.DataFrame, artifact: dict) -> float:
     return float(p[0])
 
 
-# second looks the consumer page can score live; the best of these makes the decision
-SECOND_LOOK_SCORERS = {"second_look_random_forest": score_second_look_forest}
+def score_second_look_lightgbm(raw_row: pd.DataFrame, artifact: dict, p_stage1: float | None = None) -> float:
+    """The LightGBM second look's chance of default, scored the way its training script does:
+    LightGBM's correction added to the baseline's log-odds (when the model is stacked), then
+    its calibrator, then the thin-file drift to the applicant's week."""
+    # imported here so a missing training dependency only turns off this scorer
+    from models.drift import drift_adjust
+    from models.logistic_baseline import apply_calibrator
+    from notebooks.train_lightgbm import apply_prep
+
+    features, _, _ = get_features_target_segment(raw_row)
+    features = features.drop(columns=artifact["excluded_features"], errors="ignore")
+    prepared = apply_prep(features, artifact["prep_rules"])
+    correction = np.asarray(
+        artifact["model"].predict(prepared, raw_score=True, num_iteration=artifact["best_iteration"])
+    )
+    base = 0.0
+    if artifact.get("uses_stage1_score"):
+        if p_stage1 is None:
+            raise ValueError("this second look needs the baseline's chance of default")
+        p = float(np.clip(p_stage1, 1e-4, 1 - 1e-4))
+        base = np.log(p / (1 - p))
+    raw = 1 / (1 + np.exp(-(base + correction)))
+    p = apply_calibrator(artifact["calibration_method"], artifact["calibrator"], raw)
+    if artifact.get("drift"):
+        p = drift_adjust(p, raw_row["WEEK_NUM"].to_numpy(), artifact["drift"])
+    return float(p[0])
+
+
+# second looks the consumer page can score live; the chosen one (manifest) makes the decision
+SECOND_LOOK_SCORERS = {
+    "second_look_lightgbm": score_second_look_lightgbm,
+    "second_look_random_forest": score_second_look_forest,
+}
 
 
 @st.cache_resource
@@ -401,7 +439,30 @@ baseline = policy_summary(preds, preds["first_pass_approve"])
 summaries = {
     name: policy_summary(preds, model_approved(preds, name, recommended_cutoff(name))) for name in main_models
 }
-best_model = max(summaries, key=lambda name: summaries[name]["Inclusive Profit Score"])
+# the candidates for "best model": baseline + each second look
+second_summaries = {
+    name: policy_summary(preds, pipeline_approved(preds, name, recommended_cutoff(name))) for name in second_looks
+}
+if not second_looks and page != "Model performance":
+    st.warning(f"No second-look model scores were found in `app_data/`. Run `{BUILD_COMMAND}`.")
+    st.stop()
+# the team's pick, saved in the manifest with its reason; without one, the top scorer
+manifest = load_manifest()
+from_manifest = manifest.get("chosen_second_look") in second_summaries
+chosen = manifest["chosen_second_look"] if from_manifest else (
+    max(second_summaries, key=lambda name: second_summaries[name]["Inclusive Profit Score"])
+    if second_summaries else None
+)
+choice_reason = manifest.get("choice_reason", "") if from_manifest else ""
+
+
+def short(name: str) -> str:
+    """A second look's model name: LightGBM, Random forest."""
+    return SECOND_LOOK_MODELS[name]["short"]
+
+
+def pipeline_label(name: str) -> str:
+    return f"Baseline + {short(name)} second look"
 
 
 if page == CONSUMER_PAGE:
@@ -413,18 +474,17 @@ if page == CONSUMER_PAGE:
         "No credit history needed: we look at your income, the loan you want, and your history with us."
     )
 
-    # the decision: the baseline first, then the best second look that can score live
+    # the decision: the baseline first, then the chosen second look (or, if it cannot
+    # score live, the best one that can)
     loaded, _ = load_models((BASELINE, *SECOND_LOOK_SCORERS))
     scorable = [name for name in second_looks if name in SECOND_LOOK_SCORERS and name in loaded]
     bundled_template = consumer_template()
     if BASELINE not in loaded or not scorable or bundled_template is None:
         st.warning("The eligibility check is unavailable right now: a model or the applicant data could not be loaded.")
         st.stop()
-    second_look = max(
-        scorable,
-        key=lambda name: policy_summary(preds, pipeline_approved(preds, name, recommended_cutoff(name)))[
-            "Inclusive Profit Score"
-        ],
+    second_look_is_chosen = from_manifest and chosen in scorable
+    second_look = chosen if chosen in scorable else max(
+        scorable, key=lambda name: second_summaries[name]["Inclusive Profit Score"]
     )
     template, feature_columns = bundled_template
 
@@ -490,7 +550,7 @@ if page == CONSUMER_PAGE:
             approved, title = True, "You're pre-approved"
             message = "Based on what you told us, you'd likely be approved for this loan."
         else:
-            p_second = SECOND_LOOK_SCORERS[second_look](row, loaded[second_look])
+            p_second = SECOND_LOOK_SCORERS[second_look](row, loaded[second_look], p_stage1=p_baseline)
             approved = p_second < second_cutoff
             if approved:
                 title = "You're pre-approved after a second look"
@@ -516,8 +576,9 @@ if page == CONSUMER_PAGE:
             ]
             if p_second is not None:
                 steps.append(
-                    f"**Second look** ({SECOND_LOOK_MODELS[second_look]['short']}, the second look with the highest "
-                    f"Inclusive Profit Score): {p_second:.1%} chance of default, approves below "
+                    f"**Second look** ({SECOND_LOOK_MODELS[second_look]['short']}, "
+                    f"{'the second look we chose' if second_look_is_chosen else 'the second look with the highest Inclusive Profit Score'}"
+                    f"): {p_second:.1%} chance of default, approves below "
                     f"{percent(second_cutoff)} → {'approved' if approved else 'declined'}."
                 )
             notes(
@@ -532,16 +593,17 @@ if page == CONSUMER_PAGE:
     )
 
 elif page == "Business impact":
-    st.subheader("Profit and fairness: baseline vs. one model for every applicant")
-    best = summaries[best_model]
+    st.subheader("Profit and Fairness")
+    best = second_summaries[chosen]
+    threshold = stage1_threshold()
     st.markdown(
         best_policy_card(
-            label_text="Highest Inclusive Profit Score",
-            title=f"{label(best_model)} for every applicant",
+            label_text="Our chosen model" if choice_reason else "Highest Inclusive Profit Score",
+            title=f"{short(chosen)} second look",
             rule=(
-                f"Approve any applicant the {in_sentence(label(best_model))} gives less than a "
-                f"<b>{percent(recommended_cutoff(best_model))}</b> chance of default, with "
-                "thin-file risk adjusted for its downward trend over time."
+                "Everyone our standard check approves is still approved. Thin-file applicants it turns "
+                f"down get a second look, and {short(chosen)} approves them when their chance of default "
+                f"is under <b>{percent(recommended_cutoff(chosen))}</b>."
             ),
             stats=[
                 (signed_money(best["Inclusive Profit Score"] - baseline["Inclusive Profit Score"]).replace("$", "&#36;"),
@@ -556,11 +618,17 @@ elif page == "Business impact":
                     f"{baseline['Default rate (approved)']:.2%} &rarr; {best['Default rate (approved)']:.2%}",
                     "default rate",
                 ),
-                (f"{best['Approved'] - baseline['Approved']:+,}", "loans vs. baseline"),
+                (f"{best['Approved'] - baseline['Approved']:+,}", "more loans"),
             ],
         ),
         unsafe_allow_html=True,
     )
+    if choice_reason:
+        # older manifests store the reason as one string
+        points = [choice_reason] if isinstance(choice_reason, str) else choice_reason
+        with st.expander(f"Why {short(chosen)}?"):
+            # escaped: st.markdown would read text between two $ signs as LaTeX
+            st.markdown("\n".join(f"- {point}" for point in points).replace("$", "\\$"))
 
     def table_row(policy: str, cutoff: str, summary: dict) -> dict:
         return {
@@ -573,19 +641,19 @@ elif page == "Business impact":
             "Default rate of approved loans": summary["Default rate (approved)"],
         }
 
-    threshold = stage1_threshold()
     rows = [table_row("Baseline", percent(threshold) if threshold else "-", baseline)]
     rows += [
-        table_row(f"{label(name)} for every applicant", percent(recommended_cutoff(name)), summaries[name])
-        for name in main_models
-    ]
-    rows += [
         table_row(
-            f"Earlier approach: baseline + {SECOND_LOOK_MODELS[name]['short']} second look",
-            f"{percent(recommended_cutoff(name))} (thin-file only)",
-            policy_summary(preds, pipeline_approved(preds, name, recommended_cutoff(name))),
+            f"{pipeline_label(name)}{' (chosen)' if choice_reason and name == chosen else ''}",
+            f"{percent(recommended_cutoff(name))} (second look)",
+            second_summaries[name],
         )
         for name in second_looks
+    ]
+    rows += [
+        table_row(f"For comparison, not a candidate: {label(name)} for every applicant",
+                  percent(recommended_cutoff(name)), summaries[name])
+        for name in main_models
     ]
     st.table(
         pd.DataFrame(rows).set_index("Policy").style.format(
@@ -604,30 +672,33 @@ elif page == "Business impact":
         f"**Inclusive Profit Score:** profit − {money_md(INCLUSION_PENALTY_PER_POINT)} for each point "
         "of fairness gap.",
         "**Baseline:** the logistic regression with one approval threshold for everyone.",
+        "**Second look:** re-scores only the thin-file applicants the baseline turns down, and approves "
+        "those below its cutoff. Everyone the baseline approves stays approved.",
+        "**For comparison:** models that replace the baseline and score every applicant themselves. "
+        "Shown for reference; they are not candidates.",
         "**How cutoffs were picked:** on earlier weeks (73-75), the highest score that keeps the "
         f"default rate under {percent(SELECTION_DEFAULT_RATE)} (leaving room under the "
         f"{percent(MAX_APPROVED_DEFAULT_RATE)} ceiling) and earns at least the baseline's profit.",
-        "**Earlier approach:** only re-scores thin-file applicants the baseline turns down, so it "
-        "cannot drop the baseline's risky approvals.",
         title="How to read this table",
     )
     show_missing_models()
 
     st.divider()
-    if len(main_models) > 1:
+    if len(second_looks) > 1:
         model = st.radio(
-            "Try other cutoffs for",
-            main_models,
-            index=main_models.index(best_model),
-            format_func=label,
+            "Try other second-look cutoffs for",
+            second_looks,
+            index=second_looks.index(chosen),
+            format_func=lambda name: f"{short(name)} second look",
             horizontal=True,
         )
     else:
-        model = main_models[0]
+        model = second_looks[0]
     key = f"cutoff_{model}"
     st.session_state.setdefault(key, recommended_cutoff(model))
     cutoff = st.slider(
-        f"Approve an applicant if the {in_sentence(label(model))}'s chance of default is below",
+        f"Second look: approve a thin-file applicant the baseline turned down if the "
+        f"{short(model)}'s chance of default is below",
         0.0, 1.0, step=0.005, value=st.session_state[key], format="%.3f",
     )
     st.session_state[key] = cutoff
@@ -635,7 +706,7 @@ elif page == "Business impact":
         "Inclusive Profit Score penalty per point of fairness gap ($)",
         0, 200_000, value=INCLUSION_PENALTY_PER_POINT, step=10_000,
     )
-    current = policy_summary(preds, model_approved(preds, model, cutoff))
+    current = policy_summary(preds, pipeline_approved(preds, model, cutoff))
     extra_profit = current["Expected profit"] - baseline["Expected profit"]
     extra_score = inclusive_profit_score(
         current["Expected profit"], current["Inclusion gap"], penalty
@@ -665,7 +736,7 @@ elif page == "Business impact":
     # profit and fairness across cutoffs, so the trade-off is visible at a glance
     # 10-40%: below 10% almost nobody is approved; above 40% profit keeps falling
     cutoffs = np.round(np.arange(0.10, 0.4001, 0.005), 3)
-    sweep = [policy_summary(preds, model_approved(preds, model, value)) for value in cutoffs]
+    sweep = [policy_summary(preds, pipeline_approved(preds, model, value)) for value in cutoffs]
     figure, (profit_axis, gap_axis) = plt.subplots(1, 2, figsize=(10, 3.2))
     for axis, values, title in (
         (profit_axis, [(row["Expected profit"] - baseline["Expected profit"]) / 1e6 for row in sweep],
@@ -675,7 +746,7 @@ elif page == "Business impact":
         axis.plot(cutoffs * 100, values)
         axis.axvline(cutoff * 100, color="gray", linestyle=":", label="Your cutoff")
         axis.set_title(title, fontsize=10)
-        axis.set_xlabel(f"{label(model)} cutoff (%)")
+        axis.set_xlabel(f"{short(model)} second-look cutoff (%)")
     profit_axis.axhline(0, color="lightgray", linewidth=1)
     gap_axis.axhline(baseline["Inclusion gap"] * 100, color="lightgray", linewidth=1)
     profit_axis.legend(fontsize=8)
@@ -699,14 +770,14 @@ elif page == "Business impact":
 
         figure, axis = plt.subplots(figsize=(7, 3.2))
         lowest: dict[str, float] = {}
-        for name in main_models:
+        for name in second_looks:
             extra = []
             for ratio in ratios:
-                # lending pays off below this chance of default
-                approved = model_approved(preds, name, 1 / (1 + ratio))
+                # the second look approves below this break-even chance of default
+                approved = pipeline_approved(preds, name, 1 / (1 + ratio))
                 extra.append((profit_at(approved, ratio) - profit_at(preds["first_pass_approve"], ratio)) / 1e6)
             lowest[name] = min(extra)
-            axis.plot(ratios, extra, label=f"{label(name)} for every applicant")
+            axis.plot(ratios, extra, label=pipeline_label(name))
         axis.axhline(0, color="lightgray", linewidth=1)
         axis.axvline(abs(DEFAULT_COST) / REPAID_VALUE, color="gray", linestyle=":", label="Current assumption")
         axis.set_xlabel("Loss on a default ÷ gain on a repaid loan")
@@ -716,22 +787,22 @@ elif page == "Business impact":
         plt.close(figure)
         notes(
             "Each point re-runs the policy with that cost ratio.",
-            "The model approves applicants below the matching break-even chance of default: "
-            "ratio 2 → 33%, 4 → 20%, 8 → 11%.",
+            "The second look approves the thin-file applicants the baseline turned down when they are "
+            "below the matching break-even chance of default: ratio 2 → 33%, 4 → 20%, 8 → 11%.",
             "The baseline keeps its own decisions.",
             f"The gain on a repaid loan stays at {money_md(REPAID_VALUE)}.",
         )
         if all(value >= 0 for value in lowest.values()):
-            st.markdown("**Both models add profit across this whole range.**")
+            st.markdown("**Both second looks add profit across this whole range.**")
         else:
-            losing = ", ".join(label(name) for name, value in lowest.items() if value < 0)
-            st.markdown(f"**At some cost ratios the model loses money:** {losing}.")
+            losing = ", ".join(f"{short(name)} second look" for name, value in lowest.items() if value < 0)
+            st.markdown(f"**At some cost ratios the second look loses money:** {losing}.")
 
 elif page == "Score an applicant":
     st.subheader("Score an applicant")
     # 100 of each kind, so approvals, declines, repayers and defaulters are all easy to find
     candidates = preds.groupby(["is_thin_file", "first_pass_approve", "target"]).head(100)
-    loaded_models, model_load_errors = load_models((BASELINE, *main_models))
+    loaded_models, model_load_errors = load_models((BASELINE, *second_looks))
     feature_rows = load_applicants(tuple(candidates["case_id"]))
     for model_name, message in model_load_errors.items():
         st.info(f"{label(model_name)} live scoring is unavailable ({message}) Using its saved holdout probability.")
@@ -749,10 +820,20 @@ elif page == "Score an applicant":
         st.info("No applicants match these filters. Try another combination.")
         st.stop()
     outcome_by_case = pool.set_index("case_id")["target"].map({0: "repaid", 1: "defaulted"})
+    # open on an applicant that shows what the chosen second look adds: turned down by the
+    # baseline, approved by the second look (saved holdout score), and repaid
+    rescued = pd.Series(False, index=pool.index)
+    if chosen is not None and f"p_{chosen}" in pool:
+        rescued = (pool["referred"] & (pool["target"] == 0)
+                   & (pool[f"p_{chosen}"] < current_cutoff(chosen))).fillna(False)
     case_id = st.selectbox(
         "Applicant (case_id)", pool["case_id"],
+        index=int(np.argmax(rescued.to_numpy())) if rescued.any() else 0,
         format_func=lambda case: f"{case}  ·  {outcome_by_case[case]}",
     )
+    if rescued[pool["case_id"] == case_id].any():
+        st.caption(f"Example: the baseline turned this applicant down, the {short(chosen)} second look "
+                   "approved them, and they repaid.")
     applicant = preds.loc[preds["case_id"] == case_id].iloc[0]
     defaulted = bool(applicant["target"])
     outcome_rgb = TONES["bad" if defaulted else "good"]
@@ -771,42 +852,47 @@ elif page == "Score an applicant":
 
     raw_row = feature_rows.loc[[case_id]].reset_index() if case_id in feature_rows.index else None
 
-    def probability(model_name: str, scorer) -> float:
+    def probability(model_name: str, scorer, **context) -> float:
         """Live score from the packaged model, else the saved holdout probability."""
         if raw_row is not None and model_name in loaded_models:
             try:
-                return scorer(raw_row, loaded_models[model_name])
+                return scorer(raw_row, loaded_models[model_name], **context)
             except Exception as error:
                 st.info(f"{label(model_name)} live scoring failed: {error} Using its saved holdout probability.")
         return float(applicant[f"p_{model_name}"])
 
     baseline_threshold = stage1_threshold()
     baseline_approves = bool(applicant["first_pass_approve"])
-    columns = st.columns(1 + len(main_models))
+    p_baseline = probability(BASELINE, score_baseline)
+    columns = st.columns(1 + len(second_looks))
     threshold_text = f"<br>approves below {percent(baseline_threshold)}" if baseline_threshold else ""
     stat_card(
         columns[0], f"<b>{POLICY_BASELINE}</b>{threshold_text}",
         f"{'Approve' if baseline_approves else 'Decline'}",
-        f"{probability(BASELINE, score_baseline):.1%} chance of default{verdict(baseline_approves)}",
+        f"{p_baseline:.1%} chance of default{verdict(baseline_approves)}",
         tone(baseline_approves),
     )
-    for column, name in zip(columns[1:], main_models):
+    for column, name in zip(columns[1:], second_looks):
         cutoff = current_cutoff(name)
-        p = probability(name, score_main_model)
-        stat_card(
-            column, f"<b>{label(name)}</b><br>approves below {percent(cutoff)}",
-            "Approve" if p < cutoff else "Decline", f"{p:.1%} chance of default{verdict(p < cutoff)}",
-            tone(p < cutoff),
-        )
+        title = (f"<b>{pipeline_label(name)}{' (chosen)' if choice_reason and name == chosen else ''}</b>"
+                 f"<br>second look approves below {percent(cutoff)}")
+        if baseline_approves:
+            approves, note = True, "Approved by the baseline; no second look needed"
+        elif not applicant["is_thin_file"]:
+            approves, note = False, "Declined by the baseline; second looks only review thin-file applicants"
+        else:
+            p = probability(name, SECOND_LOOK_SCORERS[name], p_stage1=p_baseline)
+            approves, note = p < cutoff, f"Second look: {p:.1%} chance of default"
+        stat_card(column, title, "Approve" if approves else "Decline", f"{note}{verdict(approves)}", tone(approves))
     notes(
         "**Right call:** approving someone who repaid, or declining someone who defaulted.",
         "Box colour shows the decision: green approve, red decline.",
         "One applicant's outcome is partly luck: someone with a 25% chance of default still "
         "repays 3 times in 4. Judge the models on the Model performance page, across many applicants.",
-        "The models never see whether an applicant is thin-file.",
-        "Thin-file default risk falls over time, so a thin-file applicant's score is adjusted "
-        "to their own week.",
-        "Cutoffs follow the sliders on the Business impact page.",
+        "The baseline decides first. Only thin-file applicants it turns down get a second look.",
+        "Thin-file default risk falls over time, so a second look's score is adjusted to the "
+        "applicant's own week.",
+        "Second-look cutoffs follow the slider on the Business impact page.",
     )
     show_missing_models()
 
@@ -860,8 +946,8 @@ elif page == "Model performance":
         )
     notes(
         f"Scored on **{len(group):,}** applicants.",
-        "**For every applicant:** one model scores everyone (the recommended policies).",
-        "**Baseline + second look (earlier approach):** the second-look model's chance of default for "
+        "**For every applicant:** one model scores everyone (for comparison, not a candidate).",
+        "**Baseline + second look (our candidates):** the second-look model's chance of default for "
         "thin-file applicants the baseline turns down, the baseline's for everyone else. On established "
         "applicants it is identical to the baseline.",
         "**Referred to a second look:** only the thin-file applicants the baseline turns down, the "
@@ -900,7 +986,7 @@ elif page == "Model performance":
         st.pyplot(figure)
         plt.close(figure)
     notes(
-        "**Solid lines:** one model for every applicant. **Dashed lines:** the earlier "
+        "**Solid lines:** one model for every applicant (for comparison). **Dashed lines:** the "
         "second-look pipelines.",
         "**ROC curve:** the higher and further left, the better the model separates defaulters "
         "from repayers.",
@@ -912,7 +998,8 @@ elif page == "Model performance":
     st.subheader("Where does the extra profit come from?")
     policies = {f"{label(name)} for every applicant": model_approved(preds, name, current_cutoff(name))
                 for name in main_models}
-    policies.update({pipeline_labels[name]: pipeline_approved(preds, name, recommended_cutoff(name))
+    # second looks follow the Business impact slider, like Score an applicant
+    policies.update({pipeline_labels[name]: pipeline_approved(preds, name, current_cutoff(name))
                      for name in second_looks})
     established = preds["is_thin_file"] == 0
     baseline_approves = preds["first_pass_approve"]
@@ -944,15 +1031,18 @@ elif page == "Model performance":
         return rows
 
     breakdowns = {name: lever_breakdown(approved) for name, approved in policies.items()}
-    best_policy = f"{label(best_model)} for every applicant"
-    risky, thin_new, _ = breakdowns[best_policy]
-    st.markdown(
-        f"For the {in_sentence(label(best_model))}, most of the extra profit comes from **declining "
-        f"{risky['Loans changed']:,} established applicants the baseline approved**: "
-        f"{risky['Their default rate']:.0%} of them defaulted, above the 20% break-even, so not lending "
-        f"to them saves {money_md(risky['Profit effect'])}. Approving {thin_new['Loans changed']:,} thin-file "
-        f"applicants the baseline turned down adds {money_md(thin_new['Profit effect'])}."
-    )
+    if chosen is not None:
+        best_policy = pipeline_labels[chosen]
+        _, thin_new, _ = breakdowns[best_policy]
+        st.markdown(
+            f"With the {short(chosen)} second look, all of the extra profit comes from **approving "
+            f"{thin_new['Loans changed']:,} thin-file applicants the baseline turned down**: "
+            f"{thin_new['Their default rate']:.0%} of them defaulted, under the 20% break-even, so lending "
+            f"to them adds {money_md(thin_new['Profit effect'])}. A second look never declines anyone the "
+            "baseline approved, so it cannot stop the baseline's risky loans."
+        )
+    else:
+        best_policy = next(iter(policies))
     summary = pd.DataFrame(
         [
             {
@@ -1001,6 +1091,6 @@ elif page == "Model performance":
         "**New thin-file loans:** thin-file applicants the baseline declined but the model approves. "
         f"Each one who repays earns {money_md(REPAID_VALUE)}.",
         "**Other changes:** everything else that differs from the baseline. Small.",
-        "The earlier second-look pipelines can only add thin-file loans, so they never stop the "
+        "The second-look pipelines can only add thin-file loans, so they never stop the "
         "baseline's risky loans.",
     )

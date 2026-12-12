@@ -1,8 +1,8 @@
 {
-  "built": "2026-12-05",
+  "built": "2026-12-11",
   "stage1_threshold": 0.21402090787887576,
   "cutoffs": {
-    "all_applicant_lightgbm": 0.2,
+    "all_applicant_lightgbm": 0.215,
     "all_applicant_random_forest": 0.205,
     "second_look_lightgbm": 0.225,
     "second_look_random_forest": 0.205
@@ -14,5 +14,12 @@
   "second_looks": [
     "second_look_lightgbm",
     "second_look_random_forest"
+  ],
+  "chosen_second_look": "second_look_lightgbm",
+  "choice_reason": [
+    "**On par on Inclusive Profit Score:** the random forest scores $113,737 higher on the holdout, but the 95% bootstrap interval (-$394,312 to $185,252) includes zero.",
+    "**Tied on profit and ROC AUC:** the bootstrap intervals include zero.",
+    "**Trade-off:** the random forest leaves a slightly smaller fairness gap (1.3 pts).",
+    "**Lighter and faster:** LightGBM's model file is 0.14 MB against the random forest's 4.3 MB, so it loads and scores applicants faster."
   ]
 }
