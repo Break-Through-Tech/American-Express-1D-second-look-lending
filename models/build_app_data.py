@@ -57,6 +57,11 @@ SECOND_LOOKS = {
     "second_look_random_forest": ("two_stage_random_forest_holdout.csv", "p_second_look",
                                   "second_look_random_forest.joblib", "second_look_cutoff"),
 }
+# the team's pick among the second looks, highlighted by the app; the reason shown with it
+# is written from the bootstrap in reports/model_choice/bootstrap.csv (models/bootstrap_policy_gap.py)
+CHOSEN_SECOND_LOOK = "second_look_lightgbm"
+BOOTSTRAP = ROOT_DIR / "reports" / "model_choice" / "bootstrap.csv"
+BOOTSTRAP_COMPARISON = "Second look (baseline + model)"
 # random forests are large; the app loads these for live scoring
 COMPRESS = ("all_applicant_random_forest.joblib", "second_look_random_forest.joblib")
 # applicants offered on the "Score an applicant" page: this many per
@@ -70,6 +75,47 @@ def cutoff_from(artifact: str, key: str) -> float | None:
         return None
     value = joblib.load(path).get(key)
     return None if value is None else float(value)
+
+
+def choice_reason() -> list[str]:
+    """Why the LightGBM second look, as short points, from the bootstrap's
+    LightGBM-minus-forest intervals and the model file sizes."""
+    def usd(value: float) -> str:
+        return f"{'-' if value < 0 else ''}${abs(value):,.0f}"
+
+    points = []
+    if BOOTSTRAP.is_file():
+        table = pd.read_csv(BOOTSTRAP).set_index(["comparison", "metric"])
+        row = table.loc[(BOOTSTRAP_COMPARISON, "inclusive_profit_score")]
+        gap, low, high = row["lightgbm_minus_forest"], row["ci_low"], row["ci_high"]
+        if low > 0:
+            points.append(f"**Higher Inclusive Profit Score:** LightGBM leads by {usd(gap)} on the holdout "
+                          f"(95% bootstrap interval {usd(low)} to {usd(high)}).")
+        else:
+            leader = (f"the random forest scores {usd(-gap)} higher" if gap < 0
+                      else f"LightGBM scores {usd(gap)} higher")
+            points.append(f"**On par on Inclusive Profit Score:** {leader} on the holdout, but the 95% bootstrap "
+                          f"interval ({usd(low)} to {usd(high)}) includes zero.")
+        tied = [label for metric, label in (("profit", "profit"), ("roc_auc", "ROC AUC"))
+                if table.loc[(BOOTSTRAP_COMPARISON, metric), "ci_low"] <= 0
+                <= table.loc[(BOOTSTRAP_COMPARISON, metric), "ci_high"]]
+        if tied:
+            joined = " and ".join(tied)
+            points.append(f"**Tied on {joined}:** the bootstrap intervals include zero.")
+        gap_row = table.loc[(BOOTSTRAP_COMPARISON, "inclusion_gap")]
+        if gap_row["ci_low"] > 0:   # LightGBM's fairness gap is reliably wider
+            points.append(f"**Trade-off:** the random forest leaves a slightly smaller fairness gap "
+                          f"({gap_row['lightgbm_minus_forest'] * 100:.1f} pts).")
+        elif gap_row["ci_high"] < 0:
+            points.append(f"**Smaller fairness gap:** by {-gap_row['lightgbm_minus_forest'] * 100:.1f} pts.")
+    sizes = {name: (ARTIFACTS_DIR / f"{name}.joblib").stat().st_size / 1e6
+             for name in ("second_look_lightgbm", "second_look_random_forest")
+             if (ARTIFACTS_DIR / f"{name}.joblib").is_file()}
+    if len(sizes) == 2:
+        points.append(f"**Lighter and faster:** LightGBM's model file is {sizes['second_look_lightgbm']:.2f} MB "
+                      f"against the random forest's {sizes['second_look_random_forest']:.1f} MB, so it loads "
+                      "and scores applicants faster.")
+    return points
 
 
 def main() -> None:
@@ -103,6 +149,10 @@ def main() -> None:
             frame = merged
             manifest[kind].append(name)
             manifest["cutoffs"][name] = cutoff
+
+    if CHOSEN_SECOND_LOOK in manifest["second_looks"]:
+        manifest["chosen_second_look"] = CHOSEN_SECOND_LOOK
+        manifest["choice_reason"] = choice_reason()
 
     APP_DATA_DIR.mkdir(exist_ok=True)
     frame.to_parquet(APP_DATA_DIR / "holdout_scores.parquet", index=False)
